@@ -24,3 +24,12 @@ spec:
                 name: server-cluster-ip-service
                 port:
                   number: 5000
+
+#Étape 2 — Tu écris un fichier de config
+# Ce fichier décrit un état désiré : "je veux que le trafic / aille vers le client, et /api/ aille vers le server."
+# Étape 2 — Tu envoies ce fichier à kubectl
+# kubectl apply -f ingress-service.yaml
+# kubectl transmet le fichier au Master Node (kube-apiserver), qui stocke cet état désiré.
+# Étape 3 — L' Ingress Controller (ingress-nginx) lit les règles que tu as définies et configure automatiquement Nginx en conséquence
+# — tu n'écris jamais de config Nginx toi-même.
+

@@ -1,0 +1,82 @@
+name: Deploy MultiK8s
+on:
+  push:
+    branches:
+      - master
+
+env:
+  SHA:
+    $(git rev-parse HEAD) #  Crée une variable SHA disponible dans toutes les étapes du workflow.
+    # git rev-parse HEAD retourne le hash complet du commit actuel.
+
+# Crée un job nommé build qui tourne sur une machine virtuelle Ubuntu fournie par GitHub (runner)
+jobs:
+  build:
+    runs-on: ubuntu-latest # Tourne sur une machine virtuelle Ubuntu
+    steps:
+      - uses: actions/checkout@v3 # Clone le repot GitHub sur la machine virtuelle
+
+      - name: Test #Se connecte à Docker Hub avec tes credentials stockés dans GitHub Secrets.
+        # Nécessaire pour pull/push des images.
+        # Build l'image de test du client React en utilisant Dockerfile.dev
+        #  Lance les tests React dans le container. -e CI=true dit à React de ne pas lancer les tests en mode "watch"
+        run: |-
+          docker login -u ${{ secrets.DOCKER_USERNAME }} -p ${{ secrets.DOCKER_PASSWORD }}
+          docker build -t woodson31/react-test -f ./client/Dockerfile.dev ./client  
+          docker run -e CI=true woodson31/react-test npm test
+
+      # Authentifie le runner auprès de Google Cloud en utilisant une clé JSON de Service Account stockée dans GitHub Secrets.
+      - name: Set Service Key
+        uses: "google-github-actions/auth@v0"
+        with:
+          credentials_json: "${{ secrets.GKE_SA_KEY }}" # GKE_SA_KEY = clé JSON du compte de service GCP → Donne au runner la permission de modifier le cluster → C'est comme un "mot de passe" pour l'API Google Cloud
+
+        # Configuration du projet GCP :  Installe et configure le SDK gcloud sur le runner. project_id indique quel projet GCP utiliser.
+      - name: Set Project
+        uses: google-github-actions/setup-gcloud@v0
+        with:
+          project_id: multi-k8s-496314 # ID du projet GCP à utiliser pour les commandes gcloud suivantes
+
+      # Autoriser Docker à utiliser GCR (Google Container Registry) pour push/pull des images.
+      # Configure Docker pour qu'il puisse s'authentifier auprès des registries Google. --quiet supprime les confirmations interactives.
+      - name: Auth
+        run: |-
+          gcloud --quiet auth configure-docker
+
+      # Connexion kubectl → cluster GKE
+      # Configure kubectl sur le runner pour qu'il pointe vers ton cluster GKE.
+      # Après cette étape : kubectl get pods → interroge le cluster GKE (pas le cluster local Docker Desktop)
+      - name: Get Credentials
+        uses: google-github-actions/get-gke-credentials@v0
+        with:
+          cluster_name: multi-k8s
+          location: europe-west1
+
+      # Build des images de production
+      # Build l'image client avec deux tags simultanément :
+      # :latest → toujours la version la plus récente
+      # :${{ env.SHA }} → tag unique lié au commit Git
+      - name: Build
+        run: |-
+          docker build -t woodson31/multi-client-k8s-gh:latest -t woodson31/multi-client-k8s-gh:${{ env.SHA }} -f ./client/Dockerfile ./client
+          docker build -t woodson31/multi-server-k8s-gh:latest -t woodson31/multi-server-k8s-gh:${{ env.SHA }} -f ./server/Dockerfile ./server
+          docker build -t woodson31/multi-worker-k8s-gh:latest -t woodson31/multi-worker-k8s-gh:${{ env.SHA }} -f ./worker/Dockerfile ./worker
+
+      # Push sur Docker Hub. Envoie les 6 images sur Docker Hub (3 images × 2 tags chacune).
+      - name: Push
+        run: |-
+          docker push woodson31/multi-client-k8s-gh:latest
+          docker push woodson31/multi-server-k8s-gh:latest
+          docker push woodson31/multi-worker-k8s-gh:latest
+
+          docker push woodson31/multi-client-k8s-gh:${{ env.SHA }} 
+          docker push woodson31/multi-server-k8s-gh:${{ env.SHA }}
+          docker push woodson31/multi-worker-k8s-gh:${{ env.SHA }}
+
+      # Déploiement sur GKE. Applique tous les fichiers YAML du dossier k8s/ sur le cluster GKE.
+      - name: Apply
+        run: |-
+          kubectl apply -f k8s
+          kubectl set image deployments/server-deployment server=woodson31/multi-server-k8s-gh:${{ env.SHA }}
+          kubectl set image deployments/client-deployment client=woodson31/multi-client-k8s-gh:${{ env.SHA }}
+          kubectl set image deployments/worker-deployment worker=woodson31/multi-worker-k8s-gh:${{ env.SHA }}
